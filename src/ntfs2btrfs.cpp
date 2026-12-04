@@ -859,7 +859,7 @@ static void set_volume_label(btrfs_super_block& sb, ntfs& dev) {
         if (vnw.empty())
             return;
 
-        auto vn = utf16_to_utf8(u16string_view((char16_t*)vnw.data(), vnw.size()));
+        auto vn = utf16_to_utf8(u16string_view((char16_t*)vnw.data(), vnw.size() / sizeof(char16_t)));
 
         if (vn.length() >= sb.label.size()) {
             vn = vn.substr(0, sb.label.size() - 1);
