@@ -2816,31 +2816,38 @@ static void add_inode(root& r, uint64_t inode, uint64_t ntfs_inode, bool& is_dir
                                       fpei.Version, FILE_PROVIDER_CURRENT_VERSION);
             }
 
-            reparse_point.clear();
-            mappings.clear();
-
             auto wcdsv = string_view((char*)wof_compressed_data.data(), wof_compressed_data.size());
+            buffer_t decomp;
+
+            // Decompress into a temporary buffer, and only commit to it once we
+            // know it succeeded. Otherwise, if decompression throws, we'd be left
+            // with an empty inline_data but a non-zero file_size, which leads to
+            // reading past the end of inline_data later on.
 
             switch (fpei.Algorithm) {
                 case FILE_PROVIDER_COMPRESSION_XPRESS4K:
-                    inline_data = do_xpress_decompress(wcdsv, (uint32_t)file_size, 4096);
+                    decomp = do_xpress_decompress(wcdsv, (uint32_t)file_size, 4096);
                     break;
 
                 case FILE_PROVIDER_COMPRESSION_LZX:
-                    inline_data = do_lzx_decompress(wcdsv, (uint32_t)file_size);
+                    decomp = do_lzx_decompress(wcdsv, (uint32_t)file_size);
                     break;
 
                 case FILE_PROVIDER_COMPRESSION_XPRESS8K:
-                    inline_data = do_xpress_decompress(wcdsv, (uint32_t)file_size, 8192);
+                    decomp = do_xpress_decompress(wcdsv, (uint32_t)file_size, 8192);
                     break;
 
                 case FILE_PROVIDER_COMPRESSION_XPRESS16K:
-                    inline_data = do_xpress_decompress(wcdsv, (uint32_t)file_size, 16384);
+                    decomp = do_xpress_decompress(wcdsv, (uint32_t)file_size, 16384);
                     break;
 
                 default:
                     throw formatted_error("Unrecognized WOF compression algorithm {}", fpei.Algorithm);
             }
+
+            reparse_point.clear();
+            mappings.clear();
+            inline_data.swap(decomp);
         } catch (const exception& e) {
             if (filename.empty())
                 filename = f.get_filename();
