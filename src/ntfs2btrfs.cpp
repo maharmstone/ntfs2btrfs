@@ -44,6 +44,8 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <signal.h>
+#include <unistd.h>
 #endif
 
 #if !defined(_WIN32) && !defined(__FreeBSD__)
@@ -859,7 +861,7 @@ static void set_volume_label(btrfs_super_block& sb, ntfs& dev) {
         if (vnw.empty())
             return;
 
-        auto vn = utf16_to_utf8(u16string_view((char16_t*)vnw.data(), vnw.size()));
+        auto vn = utf16_to_utf8(u16string_view((char16_t*)vnw.data(), vnw.size() / sizeof(char16_t)));
 
         if (vn.length() >= sb.label.size()) {
             vn = vn.substr(0, sb.label.size() - 1);
@@ -2816,31 +2818,38 @@ static void add_inode(root& r, uint64_t inode, uint64_t ntfs_inode, bool& is_dir
                                       fpei.Version, FILE_PROVIDER_CURRENT_VERSION);
             }
 
-            reparse_point.clear();
-            mappings.clear();
-
             auto wcdsv = string_view((char*)wof_compressed_data.data(), wof_compressed_data.size());
+            buffer_t decomp;
+
+            // Decompress into a temporary buffer, and only commit to it once we
+            // know it succeeded. Otherwise, if decompression throws, we'd be left
+            // with an empty inline_data but a non-zero file_size, which leads to
+            // reading past the end of inline_data later on.
 
             switch (fpei.Algorithm) {
                 case FILE_PROVIDER_COMPRESSION_XPRESS4K:
-                    inline_data = do_xpress_decompress(wcdsv, (uint32_t)file_size, 4096);
+                    decomp = do_xpress_decompress(wcdsv, (uint32_t)file_size, 4096);
                     break;
 
                 case FILE_PROVIDER_COMPRESSION_LZX:
-                    inline_data = do_lzx_decompress(wcdsv, (uint32_t)file_size);
+                    decomp = do_lzx_decompress(wcdsv, (uint32_t)file_size);
                     break;
 
                 case FILE_PROVIDER_COMPRESSION_XPRESS8K:
-                    inline_data = do_xpress_decompress(wcdsv, (uint32_t)file_size, 8192);
+                    decomp = do_xpress_decompress(wcdsv, (uint32_t)file_size, 8192);
                     break;
 
                 case FILE_PROVIDER_COMPRESSION_XPRESS16K:
-                    inline_data = do_xpress_decompress(wcdsv, (uint32_t)file_size, 16384);
+                    decomp = do_xpress_decompress(wcdsv, (uint32_t)file_size, 16384);
                     break;
 
                 default:
                     throw formatted_error("Unrecognized WOF compression algorithm {}", fpei.Algorithm);
             }
+
+            reparse_point.clear();
+            mappings.clear();
+            inline_data.swap(decomp);
         } catch (const exception& e) {
             if (filename.empty())
                 filename = f.get_filename();
@@ -3312,6 +3321,57 @@ static void create_data_extent_items(root& extent_root, const runs_t& runs, uint
 }
 
 #ifdef USE_MMAP
+// Reading a memory-mapped block device raises SIGBUS rather than returning EIO
+// if the underlying sector can't be read (e.g. a failing disk). Catch that, so
+// we can tell the user what happened rather than just dying.
+
+static volatile uint8_t* mmap_cur_ptr = nullptr;
+static volatile size_t mmap_cur_length = 0;
+static volatile uint64_t mmap_cur_off = 0;
+
+static void sigbus_write_hex(char* buf, size_t& pos, uint64_t v) {
+    char tmp[16];
+    size_t n = 0;
+
+    do {
+        tmp[n++] = "0123456789abcdef"[v & 0xf];
+        v >>= 4;
+    } while (v != 0);
+
+    while (n > 0) {
+        buf[pos++] = tmp[--n];
+    }
+}
+
+static void sigbus_handler(int, siginfo_t* si, void*) {
+    static const char msg1[] = "\nI/O error reading device near offset ";
+    static const char msg2[] = "\nI/O error reading device.";
+    static const char msg3[] = " The disk may have bad sectors; check dmesg. The NTFS filesystem has not been converted.\n";
+    char buf[256];
+    size_t pos = 0;
+    auto addr = (uint8_t*)si->si_addr;
+    auto base = (uint8_t*)mmap_cur_ptr;
+
+    if (base && addr >= base && addr < base + mmap_cur_length) {
+        memcpy(buf, msg1, sizeof(msg1) - 1);
+        pos = sizeof(msg1) - 1;
+        buf[pos++] = '0';
+        buf[pos++] = 'x';
+        sigbus_write_hex(buf, pos, mmap_cur_off + (uint64_t)(addr - base));
+        buf[pos++] = '.';
+    } else {
+        memcpy(buf, msg2, sizeof(msg2) - 1);
+        pos = sizeof(msg2) - 1;
+    }
+
+    memcpy(buf + pos, msg3, sizeof(msg3) - 1);
+    pos += sizeof(msg3) - 1;
+
+    [[maybe_unused]] auto ret = ::write(STDERR_FILENO, buf, pos);
+
+    _exit(1);
+}
+
 class memory_map {
 public:
     memory_map(int fd, uint64_t off, size_t length) : length(length) {
@@ -3319,9 +3379,16 @@ public:
 
         if (ptr == MAP_FAILED)
             throw formatted_error("mmap failed (errno = {})", errno);
+
+        mmap_cur_ptr = ptr;
+        mmap_cur_length = length;
+        mmap_cur_off = off;
     }
 
     ~memory_map() {
+        mmap_cur_ptr = nullptr;
+        mmap_cur_length = 0;
+
         munmap(ptr, length);
     }
 
@@ -3411,6 +3478,14 @@ static void calc_checksums(root& csum_root, runs_t runs, ntfs& dev, enum btrfs_c
 #ifdef USE_MMAP
     unique_ptr<memory_map> mm;
     uint64_t old_chunk = 0;
+
+    struct sigaction sa, old_sa;
+
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = sigbus_handler;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &old_sa);
 #endif
 
     for (const auto& r : runs2) {
@@ -3511,6 +3586,11 @@ static void calc_checksums(root& csum_root, runs_t runs, ntfs& dev, enum btrfs_c
 
         add_item(csum_root, BTRFS_EXTENT_CSUM_OBJECTID, btrfs_key_type::EXTENT_CSUM, (r.offset * cluster_size) + chunk_virt_offset, &csums[0], (uint16_t)(r.length * cluster_size * csum_size / sector_size));
     }
+
+#ifdef USE_MMAP
+    mm.reset();
+    sigaction(SIGBUS, &old_sa, nullptr);
+#endif
 
     print("\n");
 }

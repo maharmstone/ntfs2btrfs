@@ -164,6 +164,12 @@ export buffer_t do_lzx_decompress(string_view compdata, uint32_t size) {
         throw formatted_error("lzx_allocate_decompressor returned NULL.");
 
     uint64_t num_chunks = (size + LZX_CHUNK_SIZE - 1) / LZX_CHUNK_SIZE;
+
+    if (compdata.length() < (num_chunks - 1) * sizeof(uint32_t)) {
+        lzx_free_decompressor(ctx);
+        throw formatted_error("Compressed data was {} bytes, too short for chunk table of {} entries.", compdata.length(), num_chunks - 1);
+    }
+
     auto offsets = (uint32_t*)compdata.data();
 
     buffer_t ret(size);
@@ -181,6 +187,11 @@ export buffer_t do_lzx_decompress(string_view compdata, uint32_t size) {
             complen = (uint32_t)data.length() - offsets[i - 1];
         else
             complen = offsets[i] - offsets[i - 1];
+
+        if (off > data.length() || complen > data.length() - off || (i > 0 && i < num_chunks - 1 && offsets[i] < offsets[i - 1])) {
+            lzx_free_decompressor(ctx);
+            throw formatted_error("Chunk {} of compressed data out of bounds (offset {}, length {}, data length {}).", i, off, complen, data.length());
+        }
 
         if (complen == (i == num_chunks - 1 ? (ret.size() - (i * LZX_CHUNK_SIZE)) : LZX_CHUNK_SIZE)) {
             // stored uncompressed
@@ -208,6 +219,12 @@ export buffer_t do_xpress_decompress(string_view compdata, uint32_t size, uint32
         throw formatted_error("xpress_allocate_decompressor returned NULL.");
 
     uint64_t num_chunks = (size + chunk_size - 1) / chunk_size;
+
+    if (compdata.length() < (num_chunks - 1) * sizeof(uint32_t)) {
+        xpress_free_decompressor(ctx);
+        throw formatted_error("Compressed data was {} bytes, too short for chunk table of {} entries.", compdata.length(), num_chunks - 1);
+    }
+
     auto offsets = (uint32_t*)compdata.data();
 
     buffer_t ret(size);
@@ -225,6 +242,11 @@ export buffer_t do_xpress_decompress(string_view compdata, uint32_t size, uint32
             complen = (uint32_t)data.length() - offsets[i - 1];
         else
             complen = offsets[i] - offsets[i - 1];
+
+        if (off > data.length() || complen > data.length() - off || (i > 0 && i < num_chunks - 1 && offsets[i] < offsets[i - 1])) {
+            xpress_free_decompressor(ctx);
+            throw formatted_error("Chunk {} of compressed data out of bounds (offset {}, length {}, data length {}).", i, off, complen, data.length());
+        }
 
         if (complen == (i == num_chunks - 1 ? (ret.size() - (i * chunk_size)) : chunk_size)) {
             // stored uncompressed
