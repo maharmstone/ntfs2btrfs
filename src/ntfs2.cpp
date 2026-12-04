@@ -810,6 +810,9 @@ void ntfs::read(uint64_t offset, uint8_t* buf, size_t length) {
         if (ret < 0)
             throw formatted_error("Error reading {:x} bytes at {:x} (errno {}).", orig_length2, offset, errno);
 
+        if (ret == 0)
+            throw formatted_error("Unexpected end of device reading {:x} bytes at {:x}.", orig_length2, offset);
+
         if ((size_t)ret == length)
             break;
 
@@ -846,6 +849,9 @@ void ntfs::write(uint64_t offset, const uint8_t* buf, size_t length) {
 
         if (ret < 0)
             throw formatted_error("Error writing {:x} bytes at {:x} (errno {}).", orig_length, offset, errno);
+
+        if (ret == 0)
+            throw formatted_error("Unexpected end of device writing {:x} bytes at {:x}.", orig_length, offset);
 
         if ((size_t)ret == length)
             break;
