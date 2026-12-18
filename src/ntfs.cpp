@@ -166,9 +166,9 @@ export constexpr uint64_t NTFS_SECURE_INODE = 9;
 
 export struct STANDARD_INFORMATION {
     int64_t CreationTime;
-    int64_t LastAccessTime;
     int64_t LastWriteTime;
     int64_t ChangeTime;
+    int64_t LastAccessTime;
     uint32_t FileAttributes;
     uint32_t MaximumVersions;
     uint32_t VersionNumber;
@@ -225,9 +225,9 @@ export enum class file_name_type : uint8_t {
 export struct FILE_NAME {
     MFT_SEGMENT_REFERENCE Parent;
     int64_t CreationTime;
-    int64_t LastAccessTime;
     int64_t LastWriteTime;
     int64_t ChangeTime;
+    int64_t LastAccessTime;
     uint64_t AllocationSize;
     uint64_t EndOfFile;
     uint32_t FileAttributes;
